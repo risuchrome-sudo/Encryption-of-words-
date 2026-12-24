@@ -64,13 +64,20 @@ export function parseKey(value) {
     return Buffer.from(value);
   }
   if (typeof value !== "string") throw new KeyError("key must be a hex or custom string");
-  const text = value.trim();
+  let text = value.trim();
+  const quote = text[0];
+  if ((quote === '"' || quote === "'") && text.length > 1 && text.endsWith(quote)) {
+    text = text.slice(1, -1).trim();
+  }
+  if (text.startsWith("ENCWORD_KEY=")) text = text.slice("ENCWORD_KEY=".length).trim();
   if (/^[0-9a-fA-F]{64}$/.test(text)) return Buffer.from(text, "hex");
   try {
     const bytes = decodeBase64(text);
     if (bytes.length === KEY_BYTES) return bytes;
   } catch {}
-  throw new KeyError("key must be 64 hex chars or a 43-char custom key");
+  throw new KeyError(
+    `key must be 64 hex chars or a 43-char custom key (got ${text.length} chars). Run "npm run keygen" and copy its ENCWORD_KEY=... line into .env`,
+  );
 }
 
 export function formatKey(key) {

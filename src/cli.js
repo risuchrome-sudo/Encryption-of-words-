@@ -4,16 +4,16 @@ import {
   decrypt,
   generateKey,
   formatKey,
+  parseKey,
   TamperedError,
   TooLongError,
   KeyUnavailableError,
   DEFAULT_MAX_CHARS,
 } from "./crypto.js";
 import { TERMINATOR } from "./codec.js";
+import { loadEnv } from "./env.js";
 
-try {
-  process.loadEnvFile();
-} catch {}
+loadEnv();
 
 function loadKeyring() {
   const ring = {};
@@ -51,7 +51,13 @@ async function main() {
     return 0;
   }
   if (command === "keygen") {
-    console.log(`ENCWORD_KEY=${formatKey(generateKey())}`);
+    const key = generateKey();
+    const hex = formatKey(key);
+    if (!parseKey(hex).equals(key)) {
+      console.error("Key generation self-check failed.");
+      return 1;
+    }
+    console.log(`ENCWORD_KEY=${hex}`);
     return 0;
   }
   if (command === "demo") {

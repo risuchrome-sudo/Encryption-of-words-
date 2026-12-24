@@ -1,10 +1,10 @@
+import { loadEnv } from "./src/env.js";
+
 function Token(value) {
   return value;
 }
 
-try {
-  process.loadEnvFile();
-} catch {}
+loadEnv();
 
 export const config = {
   // Set ENCWORD_TOKEN in .env, or replace "Token" with your bot token from

@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 import {
   Client,
   GatewayIntentBits,
@@ -13,11 +14,13 @@ import {
   TamperedError,
   TooLongError,
   KeyUnavailableError,
+  KeyError,
   DEFAULT_MAX_CHARS,
   maxPlaintextBytes,
 } from "./crypto.js";
 
 const MIN_LIMIT = 120;
+const EPHEMERAL = { parse: [] };
 
 function loadKeyring() {
   const ring = {};
@@ -62,18 +65,22 @@ const commands = [
     ),
 ].map((cmd) => cmd.toJSON());
 
-function reply(interaction, content) {
-  return interaction.reply({
-    content,
-    flags: MessageFlags.Ephemeral,
-    allowedMentions: { parse: [] },
-  });
+function respond(interaction, content) {
+  const payload = { content, allowedMentions: EPHEMERAL };
+  if (interaction.deferred || interaction.replied) {
+    return interaction.editReply(payload);
+  }
+  return interaction.reply({ ...payload, flags: MessageFlags.Ephemeral });
+}
+
+function keyErrorText(err) {
+  return `The bot's encryption key is invalid (${err.message}). Fix ENCWORD_KEY in .env, then restart the bot.`;
 }
 
 async function handleEncrypt(interaction) {
   const ring = loadKeyring();
   if (Object.keys(ring).length === 0) {
-    await reply(
+    await respond(
       interaction,
       "No encryption key is set on the bot. Run `npm run keygen` and put the key in `.env` as `ENCWORD_KEY`.",
     );
@@ -83,7 +90,7 @@ async function handleEncrypt(interaction) {
   const maxChars = interaction.options.getInteger("limit") ?? config.maxChars;
   try {
     const word = encrypt(text, { ring, keyId: activeKeyId(), maxChars });
-    await reply(
+    await respond(
       interaction,
       `Encrypted word (only you can see this):\n\`\`\`\n${word}\n\`\`\``,
     );
@@ -92,14 +99,18 @@ async function handleEncrypt(interaction) {
       const limit = maxPlaintextBytes(maxChars);
       const textBytes = Buffer.byteLength(text, "utf8");
       const removeAtLeast = textBytes - limit;
-      await reply(
+      await respond(
         interaction,
         `Too long: the word would be ${err.length} chars but the limit is ${maxChars}. Remove at least ${removeAtLeast} characters from your text (or raise \`limit\` up to ${DEFAULT_MAX_CHARS}).`,
       );
       return;
     }
     if (err instanceof KeyUnavailableError) {
-      await reply(interaction, "The active encryption key is not configured on the bot.");
+      await respond(interaction, "The active encryption key is not configured on the bot.");
+      return;
+    }
+    if (err instanceof KeyError) {
+      await respond(interaction, keyErrorText(err));
       return;
     }
     throw err;
@@ -109,7 +120,7 @@ async function handleEncrypt(interaction) {
 async function handleDecrypt(interaction) {
   const ring = loadKeyring();
   if (Object.keys(ring).length === 0) {
-    await reply(
+    await respond(
       interaction,
       "No encryption key is set on the bot. Run `npm run keygen` and put the key in `.env` as `ENCWORD_KEY`.",
     );
@@ -118,33 +129,60 @@ async function handleDecrypt(interaction) {
   const word = interaction.options.getString("word", true).trim();
   try {
     const text = decrypt(word, { ring });
-    await reply(
+    await respond(
       interaction,
       `Decrypted (only you can see this):\n\`\`\`\n${text}\n\`\`\``,
     );
   } catch (err) {
     if (err instanceof TamperedError) {
-      await reply(
+      await respond(
         interaction,
         "Tampered or invalid word: it does not end with the exact `???` tail, or a character was removed, changed or re-added. A similar-looking word cannot carry the same payload.",
       );
       return;
     }
     if (err instanceof KeyUnavailableError) {
-      await reply(
+      await respond(
         interaction,
         `Cannot check this word: the bot has no key with id ${err.keyId}.`,
       );
+      return;
+    }
+    if (err instanceof KeyError) {
+      await respond(interaction, keyErrorText(err));
       return;
     }
     throw err;
   }
 }
 
-const client = new Client({ intents: [GatewayIntentBits.Guilds] });
+async function handleInteraction(interaction) {
+  if (!interaction.isChatInputCommand()) return;
+  const name = interaction.commandName;
+  try {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  } catch (err) {
+    console.error(`could not acknowledge /${name}: ${err.message}`);
+    return;
+  }
+  try {
+    if (name === "encrypt") await handleEncrypt(interaction);
+    else if (name === "decrypt") await handleDecrypt(interaction);
+    else await respond(interaction, "Unknown command.");
+  } catch (err) {
+    console.error(`command /${name} failed: ${err?.stack || err}`);
+    try {
+      await respond(
+        interaction,
+        "Something went wrong on the bot side. Nothing was logged except this error.",
+      );
+    } catch (replyErr) {
+      console.error(`could not send error reply for /${name}: ${replyErr.message}`);
+    }
+  }
+}
 
-client.once("clientReady", async () => {
-  console.log(`Logged in as ${client.user.tag}`);
+async function registerCommands(client) {
   const rest = new REST({ version: "10" }).setToken(config.token);
   const route = config.guildId
     ? Routes.applicationGuildCommands(client.user.id, config.guildId)
@@ -155,29 +193,49 @@ client.once("clientReady", async () => {
       ? `Slash commands registered in guild ${config.guildId}`
       : "Global slash commands registered (may take up to an hour to appear)",
   );
-});
-
-client.on("interactionCreate", async (interaction) => {
-  if (!interaction.isChatInputCommand()) return;
-  try {
-    if (interaction.commandName === "encrypt") await handleEncrypt(interaction);
-    else if (interaction.commandName === "decrypt") await handleDecrypt(interaction);
-  } catch (err) {
-    console.error(`command ${interaction.commandName} failed: ${err.message}`);
-    const body = "Something went wrong on the bot side. Nothing was logged except this error.";
-    if (interaction.deferred || interaction.replied) {
-      await interaction.followUp({ content: body, flags: MessageFlags.Ephemeral });
-    } else {
-      await reply(interaction, body);
-    }
-  }
-});
-
-if (!config.token || config.token === "Token") {
-  console.error(
-    "Bot token is not set. Put ENCWORD_TOKEN=... in .env, or replace Token(\"Token\") in config.js.",
-  );
-  process.exit(1);
 }
 
-await client.login(config.token);
+async function main() {
+  if (!config.token || config.token === "Token") {
+    console.error(
+      "Bot token is not set. Put ENCWORD_TOKEN=... in .env, or replace Token(\"Token\") in config.js.",
+    );
+    process.exit(1);
+  }
+  const client = new Client({ intents: [GatewayIntentBits.Guilds] });
+  client.on("error", (err) => console.error(`discord client error: ${err?.message || err}`));
+  client.once("clientReady", async () => {
+    console.log(`Logged in as ${client.user.tag}`);
+    try {
+      await registerCommands(client);
+    } catch (err) {
+      console.error(`could not register slash commands: ${err?.message || err}`);
+    }
+  });
+  client.on("interactionCreate", (interaction) => {
+    handleInteraction(interaction).catch((err) => {
+      console.error(`unhandled interaction error: ${err?.stack || err}`);
+    });
+  });
+  try {
+    await client.login(config.token);
+  } catch (err) {
+    console.error(`Discord login failed: ${err?.message || err}`);
+    process.exit(1);
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  await main();
+}
+
+export {
+  commands,
+  loadKeyring,
+  respond,
+  handleEncrypt,
+  handleDecrypt,
+  handleInteraction,
+  registerCommands,
+  main,
+};
