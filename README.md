@@ -107,6 +107,23 @@ key that made it.
   client-side keys instead of a server-side bot.
 - The key is never sent to Discord and never printed by the bot.
 
+## Troubleshooting
+
+`could not acknowledge /encrypt ... 10062 Unknown interaction` means Discord
+rejected the initial acknowledgement because it arrived more than 3 seconds after the
+command was created, or because the interaction token was already consumed or
+invalidated. The bot logs the interaction's age and the likely cause:
+
+- **Only one copy of the bot can run per token.** Discord delivers each interaction to
+  every connected session with the same token, so if an older copy is still running
+  (another Termux session, a background process, or another machine), one copy
+  answers and the others get `10062`. Stop every other copy, then run the command
+  again. Old copies started before this check existed have to be stopped by hand.
+- **On Termux**, Android can freeze background processes, so the interaction event is
+  read too late. Run `termux-wake-lock` before `npm start` to keep the process awake.
+- If a copy cannot be stopped, reset the bot token in the Discord Developer Portal
+  and put the new token in `ENCWORD_TOKEN`.
+
 ## Tests
 
 ```bash

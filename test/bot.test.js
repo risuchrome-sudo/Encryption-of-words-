@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateKey, formatKey, parseKey, encrypt, decrypt, KeyError } from "../src/crypto.js";
 import { loadEnv } from "../src/env.js";
-import { handleInteraction } from "../src/bot.js";
+import { handleInteraction, registerCommands } from "../src/bot.js";
 
 const KEY_VAR = "ENCWORD_KEY";
 const PREFIX = `${"ENCWORD"}_${"KEY"}=`;
@@ -24,8 +24,10 @@ test.afterEach(() => {
 });
 
 class FakeInteraction {
-  constructor(commandName, options = {}) {
+  constructor(commandName, options = {}, { ageMs = 0 } = {}) {
     this.commandName = commandName;
+    this.id = "1234567890";
+    this.createdTimestamp = Date.now() - ageMs;
     this.options = {
       getString: (name) => options[name],
       getInteger: (name) => options[name] ?? null,
@@ -153,6 +155,71 @@ test("unexpected handler errors get one error edit and never throw", async () =>
   const broken = new FakeInteraction("encrypt", { text: "hi" });
   broken.editError = new Error("Unknown interaction");
   await assert.doesNotReject(handleInteraction(broken));
+});
+
+function captureLogs(fn) {
+  const lines = [];
+  const originalError = console.error;
+  const originalWarn = console.warn;
+  console.error = (...args) => lines.push(args.join(" "));
+  console.warn = (...args) => lines.push(args.join(" "));
+  return Promise.resolve()
+    .then(fn)
+    .then(() => lines.join("\n"))
+    .finally(() => {
+      console.error = originalError;
+      console.warn = originalWarn;
+    });
+}
+
+test("10062 on a fresh interaction names a second bot copy as the likely cause", async () => {
+  process.env[KEY_VAR] = formatKey(generateKey());
+  const interaction = new FakeInteraction("encrypt", { text: "hi" }, { ageMs: 100 });
+  interaction.deferError = Object.assign(new Error("Unknown interaction"), { code: 10062 });
+  const logs = await captureLogs(() => handleInteraction(interaction));
+  assert.deepEqual(interaction.calls.map((c) => c[0]), ["deferReply"]);
+  assert.match(logs, /10062/);
+  assert.match(logs, /another bot process connected with the same token/);
+  assert.doesNotMatch(logs, /deadline when this process received it/);
+});
+
+test("10062 on an interaction older than 3s reports late arrival, not a second copy", async () => {
+  process.env[KEY_VAR] = formatKey(generateKey());
+  const interaction = new FakeInteraction("encrypt", { text: "hi" }, { ageMs: 4000 });
+  interaction.deferError = Object.assign(new Error("Unknown interaction"), { code: 10062 });
+  const logs = await captureLogs(() => handleInteraction(interaction));
+  assert.deepEqual(interaction.calls.map((c) => c[0]), ["deferReply"]);
+  assert.match(logs, /arrived 4\d{3} ms late/);
+  assert.match(logs, /deadline when this process received it/);
+  assert.doesNotMatch(logs, /another bot process/);
+});
+
+test("an expired interaction token on the error edit is logged without throwing", async () => {
+  process.env[KEY_VAR] = formatKey(generateKey());
+  const interaction = new FakeInteraction("encrypt", {});
+  interaction.options.getString = () => {
+    throw new Error("boom");
+  };
+  interaction.editError = Object.assign(new Error("Unknown interaction"), { code: 10062 });
+  const logs = await captureLogs(() => assert.doesNotReject(handleInteraction(interaction)));
+  assert.match(logs, /10062 Unknown interaction/);
+});
+
+test("registerCommands reuses the client's REST manager used for interaction replies", async () => {
+  const calls = [];
+  const client = {
+    user: { id: "123" },
+    rest: { put: async (route, options) => calls.push([route, options]) },
+  };
+  const originalLog = console.log;
+  console.log = () => {};
+  try {
+    await registerCommands(client);
+  } finally {
+    console.log = originalLog;
+  }
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], "/applications/123/commands");
 });
 
 test("loadEnv fallback parses .env like Node when loadEnvFile is absent", () => {
