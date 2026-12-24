@@ -17,10 +17,6 @@ import {
   maxPlaintextBytes,
 } from "./crypto.js";
 
-try {
-  process.loadEnvFile();
-} catch {}
-
 const MIN_LIMIT = 120;
 
 function loadKeyring() {
@@ -179,7 +175,7 @@ client.on("interactionCreate", async (interaction) => {
 
 if (!config.token || config.token === "Token") {
   console.error(
-    "Bot token is not set. Open config.js and replace Token(\"Token\") with your real token.",
+    "Bot token is not set. Put ENCWORD_TOKEN=... in .env, or replace Token(\"Token\") in config.js.",
   );
   process.exit(1);
 }

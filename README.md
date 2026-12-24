@@ -87,6 +87,7 @@ characters to remove, rather than silently truncating and losing the message.
 
 ## Keys and rotation
 
+- `ENCWORD_TOKEN` — Discord bot token. Alternatively edit `Token("Token")` in `config.js`.
 - `ENCWORD_KEY` — key id 1 (default). `ENCWORD_KEY_ID` overrides its id.
 - `ENCWORD_KEY_2` — optional second key, id 2, so old and new words can both decrypt.
 - `ENCWORD_ACTIVE_KEY_ID` — which key id `/encrypt` uses (default 1).
