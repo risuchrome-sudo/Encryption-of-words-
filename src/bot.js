@@ -23,10 +23,6 @@ const MIN_LIMIT = 120;
 const EPHEMERAL = { parse: [] };
 const ACK_DEADLINE_MS = 3000;
 
-function isUnknownInteraction(err) {
-  return err?.code === 10062 || err?.rawError?.code === 10062;
-}
-
 function interactionAgeMs(interaction, now = Date.now()) {
   return Number.isFinite(interaction?.createdTimestamp) ? now - interaction.createdTimestamp : null;
 }
@@ -178,21 +174,15 @@ async function handleInteraction(interaction) {
   try {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   } catch (err) {
-    if (isUnknownInteraction(err)) {
-      const ageText = ageMs === null ? "age unknown" : `${ageMs} ms old when received`;
-      const cause =
-        ageMs !== null && ageMs >= ACK_DEADLINE_MS
-          ? `it was already older than Discord's ${ACK_DEADLINE_MS} ms deadline when this process received it, so the device or bot process was paused or the gateway connection stalled`
-          : `it was only ${ageText}, so another bot process connected with the same token most likely acknowledged it first, or the token was invalidated`;
-      console.error(
-        `could not acknowledge /${name} (interaction ${interaction.id}, PID ${process.pid}): Discord returned 10062 Unknown interaction because ${cause}. ` +
-          "Only one copy of the bot can run per token; stop any other running copy and run the command again.",
-      );
-    } else {
-      console.error(
-        `could not acknowledge /${name} (interaction ${interaction.id}): ${err?.message || err}`,
-      );
-    }
+    const ageText = ageMs === null ? "age unknown" : `${ageMs} ms old when received`;
+    const cause =
+      ageMs !== null && ageMs >= ACK_DEADLINE_MS
+        ? `it was already older than Discord's ${ACK_DEADLINE_MS} ms deadline when this process received it, so the device or bot process was paused or the gateway connection stalled`
+        : `it was only ${ageText}, so another bot process connected with the same token most likely acknowledged it first, or the token was invalidated`;
+    console.error(
+      `could not acknowledge /${name} (interaction ${interaction.id}, PID ${process.pid}): ${err?.message || err} — ${cause}. ` +
+        "Only one copy of the bot can run per token; stop any other running copy and run the command again.",
+    );
     return;
   }
   try {
@@ -207,13 +197,10 @@ async function handleInteraction(interaction) {
         "Something went wrong on the bot side. Check the bot's console log for details.",
       );
     } catch (replyErr) {
-      if (isUnknownInteraction(replyErr)) {
-        console.error(
-          `could not send error reply for /${name}: Discord returned 10062 Unknown interaction (the interaction token expired or was invalidated before the reply was sent).`,
-        );
-      } else {
-        console.error(`could not send error reply for /${name}: ${replyErr?.message || replyErr}`);
-      }
+      console.error(
+        `could not send error reply for /${name} (interaction ${interaction.id}): ${replyErr?.message || replyErr}. ` +
+          "The interaction token likely expired or was invalidated before the reply was sent.",
+      );
     }
   }
 }

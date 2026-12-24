@@ -172,18 +172,18 @@ function captureLogs(fn) {
     });
 }
 
-test("10062 on a fresh interaction names a second bot copy as the likely cause", async () => {
+test("a rejected acknowledgement on a fresh interaction names a second bot copy as the likely cause", async () => {
   process.env[KEY_VAR] = formatKey(generateKey());
   const interaction = new FakeInteraction("encrypt", { text: "hi" }, { ageMs: 100 });
   interaction.deferError = Object.assign(new Error("Unknown interaction"), { code: 10062 });
   const logs = await captureLogs(() => handleInteraction(interaction));
   assert.deepEqual(interaction.calls.map((c) => c[0]), ["deferReply"]);
-  assert.match(logs, /10062/);
+  assert.match(logs, /Unknown interaction/);
   assert.match(logs, /another bot process connected with the same token/);
   assert.doesNotMatch(logs, /deadline when this process received it/);
 });
 
-test("10062 on an interaction older than 3s reports late arrival, not a second copy", async () => {
+test("a rejected acknowledgement on an interaction older than 3s reports late arrival, not a second copy", async () => {
   process.env[KEY_VAR] = formatKey(generateKey());
   const interaction = new FakeInteraction("encrypt", { text: "hi" }, { ageMs: 4000 });
   interaction.deferError = Object.assign(new Error("Unknown interaction"), { code: 10062 });
@@ -202,7 +202,7 @@ test("an expired interaction token on the error edit is logged without throwing"
   };
   interaction.editError = Object.assign(new Error("Unknown interaction"), { code: 10062 });
   const logs = await captureLogs(() => assert.doesNotReject(handleInteraction(interaction)));
-  assert.match(logs, /10062 Unknown interaction/);
+  assert.match(logs, /could not send error reply for \/encrypt \(interaction 1234567890\): Unknown interaction/);
 });
 
 test("registerCommands reuses the client's REST manager used for interaction replies", async () => {
