@@ -18,6 +18,13 @@ import {
   DEFAULT_MAX_CHARS,
   maxPlaintextBytes,
 } from "./crypto.js";
+import {
+  BotDiagnostics,
+  acquireInstanceLock,
+  attachClientDiagnostics,
+  attachInternalGatewayDiagnostics,
+  scanBotProcesses,
+} from "./diagnostics.js";
 
 const MIN_LIMIT = 120;
 const EPHEMERAL = { parse: [] };
@@ -161,10 +168,12 @@ async function handleDecrypt(interaction) {
   }
 }
 
-async function handleInteraction(interaction) {
+async function handleInteraction(interaction, diagnostics = null) {
   if (!interaction.isChatInputCommand()) return;
   const name = interaction.commandName;
-  const ageMs = interactionAgeMs(interaction);
+  const receivedAt = Date.now();
+  const ageMs = interactionAgeMs(interaction, receivedAt);
+  if (diagnostics) diagnostics.recordInteractionArrival(interaction, receivedAt);
   if (ageMs !== null && ageMs >= ACK_DEADLINE_MS) {
     console.warn(
       `/${name} interaction ${interaction.id} arrived ${ageMs} ms late (Discord's acknowledgement deadline is ${ACK_DEADLINE_MS} ms). ` +
@@ -173,7 +182,20 @@ async function handleInteraction(interaction) {
   }
   try {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    if (diagnostics) {
+      diagnostics.recordAckOutcome(interaction, {
+        outcome: "acknowledged",
+        ackLatencyMs: Date.now() - receivedAt,
+      });
+    }
   } catch (err) {
+    if (diagnostics) {
+      diagnostics.recordAckOutcome(interaction, {
+        outcome: "failed",
+        ackLatencyMs: Date.now() - receivedAt,
+        error: err,
+      });
+    }
     const ageText = ageMs === null ? "age unknown" : `${ageMs} ms old when received`;
     const cause =
       ageMs !== null && ageMs >= ACK_DEADLINE_MS
@@ -225,9 +247,29 @@ async function main() {
     );
     process.exit(1);
   }
+  const diagnostics = new BotDiagnostics();
+  diagnostics.start();
+  try {
+    diagnostics.recordInstanceLock(acquireInstanceLock(config.token));
+  } catch (err) {
+    console.warn(`instance lock unavailable: ${err?.code || err?.message || err}`);
+  }
+  try {
+    diagnostics.noteDuplicateScan(scanBotProcesses());
+  } catch (err) {
+    console.warn(`duplicate process scan failed: ${err?.code || err?.message || err}`);
+  }
   const client = new Client({ intents: [GatewayIntentBits.Guilds] });
   client.on("error", (err) => console.error(`discord client error: ${err?.message || err}`));
+  attachClientDiagnostics(client, diagnostics);
+  let internalGatewayDiagnosticsAttached = false;
+  const attachInternalGateway = () => {
+    if (internalGatewayDiagnosticsAttached) return true;
+    internalGatewayDiagnosticsAttached = attachInternalGatewayDiagnostics(client, diagnostics);
+    return internalGatewayDiagnosticsAttached;
+  };
   client.once("clientReady", async () => {
+    attachInternalGateway();
     console.log(`Logged in as ${client.user.tag}`);
     try {
       await registerCommands(client);
@@ -236,7 +278,7 @@ async function main() {
     }
   });
   client.on("interactionCreate", (interaction) => {
-    handleInteraction(interaction).catch((err) => {
+    handleInteraction(interaction, diagnostics).catch((err) => {
       console.error(`unhandled interaction error: ${err?.stack || err}`);
     });
   });
@@ -244,8 +286,11 @@ async function main() {
     await client.login(config.token);
   } catch (err) {
     console.error(`Discord login failed: ${err?.message || err}`);
+    diagnostics.stop();
     process.exit(1);
   }
+  attachInternalGateway();
+  process.once("exit", () => diagnostics.stop());
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

@@ -107,6 +107,49 @@ key that made it.
   client-side keys instead of a server-side bot.
 - The key is never sent to Discord and never printed by the bot.
 
+## Diagnostics
+
+While the bot runs, its terminal shows timestamped lines prefixed with
+`[diag <ISO time> up=<process uptime> pid=<process id>]`. These are written to
+the terminal only, not to a log file.
+
+- `heartbeat` lines record each gateway heartbeat acknowledgement latency;
+  slow acknowledgements log `heartbeat event=slow-ack`, and a missing
+  acknowledgement logs `gateway event=heartbeat-missed sinceMs=...`.
+- `gateway` lines record disconnects, reconnect attempts, resumes and replayed
+  event counts, with close codes.
+- `interaction` lines record arrival age and acknowledgement latency. Command
+  content, options, users and interaction IDs are not logged.
+- `event-loop` lines appear only when a timer runs late, with the gap and the
+  process CPU time used during it.
+- `duplicates` lines use a per-token local instance lock plus a `/proc` scan
+  (startup and every 60 seconds). The lock stores only a PID and process start
+  time; the token itself is never written.
+- `status` summarises uptime, duplicates, loop lag, gateway counters, heartbeat
+  latency and interaction counts every 5 minutes.
+- `diagnosis` lines name the most likely cause from the last 60 seconds of
+  evidence, followed by `evidence detail=...` and `note detail=...` lines.
+
+The diagnosis labels are evidence-based, not guesses:
+
+- `process-suspension`: a timer was late while almost no process CPU was used
+  (for example an Android/Termux freeze or OS scheduling pause), or the wall
+  clock jumped ahead of the monotonic clock.
+- `event-loop-blocked`: a timer was late and process CPU use roughly matched
+  the gap, indicating synchronous work, GC or CPU contention.
+- `network-instability`: gateway close/reconnect/resume, a missed heartbeat
+  acknowledgement, or a slow heartbeat acknowledgement, while the local event
+  loop stayed healthy.
+- `possible-duplicate-instance`: the local lock or `/proc` scan found another
+  bot process. If a fresh interaction gets `10062` while local evidence is
+  clean, it reports a possible duplicate on another device or an invalidated
+  token, because that cannot be proven locally.
+- `unclassified`: no local stall, gateway fault or duplicate evidence was
+  recorded in the window; keep the surrounding lines as the evidence.
+
+Diagnostics use one unref'd 1-second timer, keep bounded in-memory history, and
+swallow their own failures so logging cannot stop the bot.
+
 ## Troubleshooting
 
 `could not acknowledge /encrypt ... 10062 Unknown interaction` means Discord
