@@ -4,30 +4,35 @@ A compact, tamper-evident "encrypted word" format and a Discord bot that uses it
 
 Each word:
 
-- is encrypted with **ChaCha20-Poly1305** (authenticated encryption) using a 32-byte key;
+- is encrypted with **two independent layers**: ChaCha20-Poly1305 inside AES-256-GCM,
+  with separate keys derived from the 32-byte master key using HKDF-SHA256;
 - is written with its **own custom 64-symbol byte alphabet** (shuffled letters, digits, `$` and `-`), not standard base64;
 - always ends with the literal terminator `???`;
-- carries a 2-byte **keyed seal** in the 3 symbols just before `???`.
+- carries a 16-byte **keyed signature** in the 22 symbols just before `???`.
 
-Delete, swap, add or retype any character and decryption fails: the seal and the
-Poly1305 tag are checked before any plaintext is returned. A similar-looking word
-does not carry the same payload, so it is rejected.
+Delete, swap, retype or reorder any character and decryption fails: the signature,
+the AES-GCM tag and the Poly1305 tag are all checked before any plaintext is
+returned. Removing a character and adding a similar one back does not work, because
+the signature that travels inside the word no longer matches. Copying the whole
+word as-is to another server or chat still decrypts there, as long as that server
+has the same key.
 
 ## Word layout
 
 ```
-body(version | keyId | nonce(12) | ciphertext | tag(16))   seal(2 bytes)   ???
-└────────────── custom-alphabet text ──────────────────┘   └ 3 symbols ┘  └ 3 ┘
+body(version=2 | keyId | nonce(12) | aes-256-gcm( chacha20-poly1305 ciphertext | inner tag(16) ) | outer tag(16))   signature(16 bytes)   ???
+└────────────────────────────── custom-alphabet text ───────────────────────────────────────────────────────────┘   └── 22 symbols ──┘   └ 3 ┘
 ```
 
-- `version` = 1, `keyId` = 1..255 (lets the bot hold several keys for rotation).
+- `version` = 2, `keyId` = 1..255 (lets the bot hold several keys for rotation).
 - `nonce` is 12 fresh random bytes per encryption, so the same text encrypts differently every time.
-- `tag` is the 16-byte Poly1305 authentication tag.
-- `seal` is the first 2 bytes of `HMAC-SHA256(key, body)`, written as 3 symbols.
-- Everything (version, keyId, nonce, ciphertext, tag) is authenticated as AAD + ciphertext, so changing the header also fails.
+- The plaintext is first encrypted with ChaCha20-Poly1305, then that result is encrypted again with AES-256-GCM. Both layers authenticate the header, keyId and nonce as AAD.
+- `signature` is the first 16 bytes of `HMAC-SHA256(macKey, body)`, written as 22 symbols. It covers the whole body and is checked first.
+- Words made by the older version 1 format (single ChaCha20-Poly1305 layer plus a 2-byte seal) still decrypt.
 
-Overhead is 30 bytes, which makes a word about 1.33× the text length plus 6
-characters. For example, `hello from the cli` (18 bytes) becomes a 70-character word.
+Overhead is 46 bytes plus the 16-byte signature, which makes a word about 1.33× the
+text length plus 87 characters. For example, `hello from the cli` (18 bytes) becomes
+a 111-character word.
 
 ## Setup
 
@@ -82,7 +87,7 @@ node src/cli.js keygen
 
 Tokens are compact so they fit Discord (and other apps) without hitting message
 limits. `maxPlaintextBytes(maxChars)` gives the exact text budget: 1800 characters
-of word fits 1315 bytes of UTF-8 text. Anything bigger is refused with the number of
+of word fits 1285 bytes of UTF-8 text. Anything bigger is refused with the number of
 characters to remove, rather than silently truncating and losing the message.
 
 ## Keys and rotation
@@ -173,6 +178,7 @@ invalidated. The bot logs the interaction's age and the likely cause:
 npm test
 ```
 
-Covers round trips (empty, unicode, long), custom alphabet, every single-character
-deletion, swap/retype attacks, missing `???`, seal edits, wrong key, unknown key id,
-and the exact length boundary.
+Covers round trips (empty, unicode, long), custom alphabet, single-character
+deletion/insertion/block removal across many words, swap/retype attacks, embedded
+signature edits, missing `???`, wrong key, unknown key id, legacy v1 words, and the
+exact length boundary.

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { createCipheriv, createHmac, randomBytes } from "node:crypto";
 import {
   encrypt,
   decrypt,
@@ -8,11 +8,12 @@ import {
   parseKey,
   maxPlaintextBytes,
   tokenLengthFor,
+  SIGNATURE_CHARS,
   TamperedError,
   TooLongError,
   KeyUnavailableError,
 } from "../src/crypto.js";
-import { ALPHABET, TERMINATOR, encodeBase64 } from "../src/codec.js";
+import { ALPHABET, TERMINATOR, encodeBase64, encodeSeal } from "../src/codec.js";
 
 const key = generateKey();
 const otherKey = generateKey();
@@ -160,4 +161,73 @@ test("largest plaintext allowed for the Discord limit fits a message", () => {
   const limit = maxPlaintextBytes(1800);
   const token = encrypt(randomBytes(limit), { key });
   assert.ok(token.length <= 1800);
+});
+
+function legacyV1Token(text, k, keyId = 1) {
+  const data = Buffer.from(text, "utf8");
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv("chacha20-poly1305", k, nonce, {
+    authTagLength: 16,
+  });
+  cipher.setAAD(Buffer.concat([Buffer.from("encword/v1", "ascii"), Buffer.from([1, keyId])]));
+  const ciphertext = Buffer.concat([cipher.update(data), cipher.final()]);
+  const body = Buffer.concat([
+    Buffer.from([1, keyId]),
+    nonce,
+    ciphertext,
+    cipher.getAuthTag(),
+  ]);
+  const seal = createHmac("sha256", k).update(body).digest().subarray(0, 2);
+  return encodeBase64(body) + encodeSeal(seal) + TERMINATOR;
+}
+
+test("embedded signature travels inside the word and guards every symbol", () => {
+  const token = encrypt("sig carries with the text", { key });
+  const core = token.slice(0, -TERMINATOR.length);
+  const signature = core.slice(-SIGNATURE_CHARS);
+  assert.equal(signature.length, 22);
+  for (const ch of signature) assert.ok(ALPHABET.includes(ch));
+
+  // Same key on another server (keyring or single key) verifies and decrypts.
+  const ring = { 1: key.toString("hex") };
+  assert.equal(decrypt(token, { ring }), "sig carries with the text");
+  assert.equal(decrypt(token, { key }), "sig carries with the text");
+  assert.throws(() => decrypt(token, { key: otherKey }), TamperedError);
+
+  // Changing or dropping any signature symbol is rejected.
+  for (let i = 0; i < signature.length; i++) {
+    const pos = core.length - SIGNATURE_CHARS + i;
+    const replacement = ALPHABET[(ALPHABET.indexOf(core[pos]) + 1) % 64];
+    const changed = core.slice(0, pos) + replacement + core.slice(pos + 1) + TERMINATOR;
+    assert.throws(() => decrypt(changed, { key }), TamperedError);
+  }
+  assert.throws(
+    () => decrypt(core.slice(0, -1) + TERMINATOR, { key }),
+    TamperedError,
+  );
+});
+
+test("legacy v1 words from before the upgrade still decrypt", () => {
+  const old = legacyV1Token("made with the old format", key);
+  assert.equal(decrypt(old, { key }), "made with the old format");
+  assert.throws(() => decrypt(old, { key: otherKey }), TamperedError);
+});
+
+test("deletion, insertion and block removal are rejected across many words", () => {
+  for (let n = 0; n < 60; n++) {
+    const token = encrypt(`payload ${n} ` + "x".repeat(n % 40), { key });
+    for (let i = 0; i < token.length; i++) {
+      const deleted = token.slice(0, i) + token.slice(i + 1);
+      assert.throws(
+        () => decrypt(deleted, { key }),
+        (err) => err instanceof TamperedError || err instanceof KeyUnavailableError,
+        `word ${n} delete ${i}`,
+      );
+    }
+    const mid = Math.floor(token.length / 2);
+    const inserted = token.slice(0, mid) + ALPHABET[7] + token.slice(mid);
+    assert.throws(() => decrypt(inserted, { key }), TamperedError);
+    const cut = token.slice(0, mid) + token.slice(mid + 4);
+    assert.throws(() => decrypt(cut, { key }), TamperedError);
+  }
 });
