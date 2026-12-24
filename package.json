@@ -1,0 +1,17 @@
+{
+  "name": "encword",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Compact tamper-evident encrypted word format (ChaCha20-Poly1305) with a Discord bot.",
+  "scripts": {
+    "start": "node src/bot.js",
+    "test": "node --test",
+    "keygen": "node src/cli.js keygen",
+    "encrypt": "node src/cli.js encrypt",
+    "decrypt": "node src/cli.js decrypt"
+  },
+  "dependencies": {
+    "discord.js": "^14.16.3"
+  }
+}
